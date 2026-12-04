@@ -1,0 +1,57 @@
+name: Build Aether ISO
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+      options: --privileged
+    steps:
+      - name: Install build tools
+        run: pacman -Syu --noconfirm --needed archiso base-devel git sudo unzip
+
+      - uses: actions/checkout@v4
+
+      - name: Trust workspace
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Locate project
+        run: |
+          script="$(find . -path '*/scripts/build-repo.sh' -not -path './.git/*' | head -1)"
+          if [ -z "$script" ]; then
+            zip="$(find . -name 'aether-linux.zip' -not -path './.git/*' | head -1)"
+            if [ -n "$zip" ]; then
+              unzip -q "$zip" -d aether-extracted
+              script="$(find aether-extracted -path '*/scripts/build-repo.sh' | head -1)"
+            fi
+          fi
+          if [ -z "$script" ]; then
+            echo "::error::scripts/build-repo.sh not found. Extract aether-linux.zip into the repo root and commit the files."
+            exit 1
+          fi
+          root="$(dirname "$(dirname "$script")")"
+          echo "Project root: $root"
+          echo "AETHER_ROOT=$root" >> "$GITHUB_ENV"
+
+      - name: Build AUR packages into a local repo
+        working-directory: ${{ env.AETHER_ROOT }}
+        run: bash scripts/build-repo.sh
+
+      - name: Prepare archiso profile
+        working-directory: ${{ env.AETHER_ROOT }}
+        run: bash scripts/prepare-profile.sh
+
+      - name: Build ISO
+        working-directory: ${{ env.AETHER_ROOT }}
+        run: mkarchiso -v -w /tmp/archiso-work -o out build/profile
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aether-linux-iso
+          path: ${{ env.AETHER_ROOT }}/out/*.iso
+          if-no-files-found: error
